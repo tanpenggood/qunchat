@@ -6,4 +6,5 @@ RUN cd backends/node && npm install
 COPY backends/node/dev.js ./backends/node/
 COPY frontend/index.html ./frontend/
 EXPOSE 8080
+VOLUME ["/app/data"]
 CMD ["node", "backends/node/dev.js"]

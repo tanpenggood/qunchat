@@ -26,6 +26,7 @@
 - **Client**: 每个 WebSocket 连接对应一个 goroutine readPump + writePump
 - **localStorage**: 前端持久化层，存放消息记录和用户配置
 - **BroadcastChannel**: 浏览器同源跨标签页通信
+- **FileStore**: 群文件存储（`FILES_DIR`，默认 `data/files`），提供 `/api/files` REST 接口
 
 ---
 
@@ -118,6 +119,7 @@ v1.0 中 `broadcast` channel 从 `chan []byte` 改为 `chan Message`，使 Hub �
 | 持久化 | `pushMsg/loadMsgs` | localStorage 读写 |
 | 同步 | `BroadcastChannel` | 跨标签昵称/清空 |
 | 连接 | `connect()` | WebSocket 生命周期管理 |
+| 群文件 | `#files-overlay` | 列表渲染、上传/下载/删除 |
 
 ### 关键设计
 
@@ -189,6 +191,53 @@ const isSelf = data.senderId === clientId
 
 ---
 
+## 群文件
+
+### 存储结构
+
+```
+data/files/
+├── <id>          # 文件原始字节（id 为 16 位十六进制随机串）
+└── <id>.json     # 元信息 FileMeta
+```
+
+服务启动时扫描目录重建内存索引；元信息文件缺失或非法时自动忽略。
+
+### HTTP API
+
+| 方法     | 路径              | 说明                                             |
+|----------|-------------------|--------------------------------------------------|
+| `GET`    | `/api/files`      | 文件列表（按 `time` 倒序）+ `totalSize` / `maxTotalSize` |
+| `POST`   | `/api/files`      | 上传，请求体为原始字节，`name`/`uploader`/`senderId` 走查询参数 |
+| `GET`    | `/api/files/{id}` | 下载，`Content-Disposition: attachment`          |
+| `DELETE` | `/api/files/{id}` | 删除                                             |
+
+安全约束：
+
+- `id` 必须匹配 `^[a-z0-9]{1,64}$`，杜绝路径穿越
+- 文件名取 basename 并剔除控制字符，最多 200 字符
+- 超过 `MAX_FILE_SIZE`（默认 20MB）返回 `413`
+- 所有文件总大小超过 `MAX_TOTAL_SIZE`（默认 1GB）返回 `507`，删除文件即时释放配额
+- 上传串行处理（Go: `uploadMu`，Node: Promise 链，Python: `asyncio.Lock`），避免并发写入突破总量上限
+- 启动时按磁盘文件重建 `totalSize`，重启后配额依旧准确
+
+### 实时同步
+
+上传/删除成功后，服务端通过 Hub 广播：
+
+```json
+{"type":"files_changed","cmd":"upload","name":"系统","text":"report.pdf","online":3}
+```
+
+前端收到后若群文件面板处于打开状态，则重新拉取 `/api/files`。
+
+### 前端
+
+- 右上角 `#files-btn` 默认隐藏，`setJoined(true)` 后显示（加入群聊后可见）
+- 面板 `#files-overlay`：上传按钮（XHR 带进度）、文件列表、下载链接、删除按钮
+
+---
+
 ## 部署
 
 ### Docker
@@ -227,4 +276,6 @@ CGO_ENABLED=0 go build -o server ./server
 - 单消息 8KB 限制 —— 防内存溢出
 - 无认证/鉴权 —— 信任模型
 - 无消息服务端存储 —— 天然隐私友好
+- 群文件落盘于 `FILES_DIR` —— 任意成员可删，如需限制请在反向代理层加鉴权
+- 群文件 ID 严格校验 + 文件名净化 —— 防路径穿越
 - WebSocket 路径固定 `/ws` —— 可通过反向代理路径隔离

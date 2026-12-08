@@ -11,6 +11,7 @@
 - 多标签同步 —— BroadcastChannel 跨标签同步昵称与清空操作
 - 自我/他人区分 —— 基于持久化 `clientId`，改名不改气泡位置
 - 消息引用 —— 鼠标悬停他人消息出现 ↩ 按钮，点击后输入框显示引用来源，发送时附带被引用消息
+- 群文件 —— 加入群聊后右上角出现 📁 入口，成员可上传、下载、删除群文件，列表实时同步
 - 多行消息 —— Shift+Enter 换行，Enter 发送
 - 移动适配 —— safe-area-inset 刘海屏适配，触屏优化
 - 连接状态 —— 顶部实时显示连接状态，断线自动重连
@@ -75,9 +76,18 @@ docker rm -f qunchat 2>/dev/null; docker run -d -p 8080:8080 --name qunchat qunc
 
 环境变量：
 
-| 变量   | 默认值   | 说明           |
-|--------|----------|----------------|
-| `PORT` | `8080`   | HTTP 服务端口  |
+| 变量            | 默认值         | 说明                           |
+|-----------------|----------------|--------------------------------|
+| `PORT`          | `8080`         | HTTP 服务端口                  |
+| `FILES_DIR`     | `./data/files` | 群文件存储目录                 |
+| `MAX_FILE_SIZE` | `20971520`     | 单个文件大小上限（字节，20MB） |
+| `MAX_TOTAL_SIZE`| `1073741824`   | 群文件总大小上限（字节，1GB）  |
+
+群文件保存在服务端的 `FILES_DIR` 目录中，容器部署时建议挂载 `/app/data` 以持久化：
+
+```bash
+docker run -d -p 8080:8080 -v $(pwd)/data:/app/data --name qunchat qunchat:go
+```
 
 ## 目录结构
 
@@ -85,7 +95,8 @@ docker rm -f qunchat 2>/dev/null; docker run -d -p 8080:8080 --name qunchat qunc
 qunchat/
 ├── backends/            # 三种后端实现
 │   ├── go/              # Go 生产服务器
-│   │   └── main.go
+│   │   ├── main.go
+│   │   └── files.go      # 群文件存储与 REST API
 │   ├── node/            # Node.js 开发服务器
 │   │   ├── dev.js
 │   │   └── package.json
@@ -94,6 +105,7 @@ qunchat/
 │       └── requirements.txt
 ├── frontend/            # 前端单页应用
 │   └── index.html
+├── data/files/          # 群文件存储（运行时生成，已 gitignore）
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   └── PRD.md
@@ -122,6 +134,7 @@ qunchat/
 
 - Go 生产服务器约 5-10 MB 常驻内存，goroutine 约 4-8 KB/连接
 - 服务端**不存储**任何消息，仅负责转发和广播在线人数
+- 服务端仅持久化群文件（`data/files`），消息依旧零存储
 - 消息格式统一为 JSON，包含 `name`, `text`, `time`, `senderId`, `online` 字段
 - 系统消息（加入/离开/改名）的 `name` 固定为 `"系统"`
 
@@ -134,6 +147,23 @@ WebSocket 消息格式：
 {"name":"系统","text":"alice 加入了群聊","time":1718000000000,"online":5}
 {"cmd":"rename","name":"newname","senderId":"abc123"}
 ```
+
+### 群文件 HTTP API
+
+| 方法     | 路径              | 说明                                              |
+|----------|-------------------|---------------------------------------------------|
+| `GET`    | `/api/files`      | 获取群文件列表（按上传时间倒序）                  |
+| `POST`   | `/api/files`      | 上传文件，请求体为文件原始字节，元信息在查询参数  |
+| `GET`    | `/api/files/{id}` | 下载文件（`Content-Disposition: attachment`）     |
+| `DELETE` | `/api/files/{id}` | 删除文件                                          |
+
+上传查询参数：`name`（文件名）、`uploader`（昵称）、`senderId`（客户端 ID）。
+
+列表响应附带用量：`{"files":[...],"totalSize":123,"maxTotalSize":1073741824}`。
+
+上传被拒绝时返回 `413`（单个文件超 `MAX_FILE_SIZE`）或 `507`（群文件总大小超过 `MAX_TOTAL_SIZE`），响应体为 `{"error":"..."}`。删除文件会立即释放配额。
+
+文件增删时服务端通过 WebSocket 广播 `{"type":"files_changed","cmd":"upload|delete",...}`，打开群文件面板的客户端自动刷新列表。
 
 ## 许可
 

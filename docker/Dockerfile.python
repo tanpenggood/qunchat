@@ -6,4 +6,5 @@ RUN pip install -r backends/python/requirements.txt --no-cache-dir
 COPY backends/python/server.py ./backends/python/
 COPY frontend/index.html ./frontend/
 EXPOSE 8080
+VOLUME ["/app/data"]
 CMD ["python", "backends/python/server.py"]

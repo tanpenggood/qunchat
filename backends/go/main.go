@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -26,6 +27,7 @@ type ReplyTo struct {
 }
 
 type Message struct {
+	Type     string   `json:"type,omitempty"`
 	Cmd      string   `json:"cmd,omitempty"`
 	Name     string   `json:"name"`
 	Text     string   `json:"text,omitempty"`
@@ -132,6 +134,14 @@ func (h *Hub) GetOnlineUsers() []string {
 
 func (h *Hub) broadcastSystem(text string) {
 	h.broadcast <- Message{Name: "系统", Text: text, Time: time.Now().UnixMilli()}
+}
+
+func (h *Hub) notifyFilesChanged(action string, meta *FileMeta) {
+	msg := Message{Type: "files_changed", Cmd: action, Name: "系统", Text: meta.Name, Time: time.Now().UnixMilli()}
+	select {
+	case h.broadcast <- msg:
+	default:
+	}
 }
 
 func serveWs(hub *Hub, w http.ResponseWriter, r *http.Request) {
@@ -269,19 +279,59 @@ func getPort() string {
 	return port
 }
 
+func getFilesDir() string {
+	dir := os.Getenv("FILES_DIR")
+	if dir == "" {
+		dir = "./data/files"
+	}
+	return dir
+}
+
+func getMaxFileSize() int64 {
+	raw := os.Getenv("MAX_FILE_SIZE")
+	if raw == "" {
+		return defaultMaxFileSize
+	}
+	size, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || size <= 0 {
+		return defaultMaxFileSize
+	}
+	return size
+}
+
+func getMaxTotalSize() int64 {
+	raw := os.Getenv("MAX_TOTAL_SIZE")
+	if raw == "" {
+		return defaultMaxTotalSize
+	}
+	size, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || size <= 0 {
+		return defaultMaxTotalSize
+	}
+	return size
+}
+
 func main() {
 	hub := NewHub()
 	go hub.Run()
 
-	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+	store, err := newFileStore(getFilesDir(), getMaxFileSize(), getMaxTotalSize())
+	if err != nil {
+		log.Fatal("File store init: ", err)
+	}
+	log.Printf("Group files dir: %s (max %s per file, %s total)", getFilesDir(), formatSize(getMaxFileSize()), formatSize(getMaxTotalSize()))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		serveWs(hub, w, r)
 	})
-
-	http.Handle("/", http.FileServer(http.Dir("./frontend")))
+	mux.HandleFunc("/api/files", handleFiles(store, hub))
+	mux.HandleFunc("/api/files/", handleFile(store, hub))
+	mux.Handle("/", http.FileServer(http.Dir("./frontend")))
 
 	port := getPort()
 	log.Printf("Chat server starting on :%s", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	if err := http.ListenAndServe(":"+port, mux); err != nil {
 		log.Fatal("ListenAndServe: ", err)
 	}
 }

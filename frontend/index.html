@@ -30,6 +30,67 @@
       cursor: pointer; padding: 2px; opacity: .7; line-height: 1;
     }
     #clear-btn:active { opacity: 1; }
+    #files-btn {
+      position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+      background: none; border: none; color: #fff; font-size: 17px;
+      cursor: pointer; padding: 4px; opacity: .85; line-height: 1; display: none;
+    }
+    #files-btn:active { opacity: 1; }
+    #files-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,.5);
+      display: none; align-items: center; justify-content: center; z-index: 250;
+    }
+    #files-box {
+      background: #fff; border-radius: 12px; width: 420px; max-width: 90vw;
+      max-height: 75vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    #files-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 16px; border-bottom: 1px solid #f0f0f0; flex-shrink: 0;
+    }
+    #files-head h2 { font-size: 16px; font-weight: 600; }
+    #files-count { font-size: 13px; font-weight: 400; color: #888; }
+    #files-usage { font-size: 12px; font-weight: 400; color: #999; margin-top: 2px; }
+    #files-usage.full { color: #e74c3c; }
+    #files-close {
+      background: none; border: none; font-size: 16px; color: #999;
+      cursor: pointer; padding: 0 4px; line-height: 1;
+    }
+    #files-toolbar {
+      display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+      border-bottom: 1px solid #f0f0f0; flex-shrink: 0;
+    }
+    #file-upload-btn {
+      padding: 6px 14px; background: #07c160; color: #fff; border: none;
+      border-radius: 16px; font-size: 14px; cursor: pointer; flex-shrink: 0;
+    }
+    #file-upload-btn:disabled { background: #ccc; cursor: not-allowed; }
+    #file-upload-status {
+      font-size: 12px; color: #888; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    #files-list { flex: 1; overflow-y: auto; padding: 4px 16px 8px; }
+    .file-item {
+      display: flex; align-items: center; gap: 10px; padding: 10px 0;
+      border-bottom: 1px solid #f0f0f0;
+    }
+    .file-item:last-child { border-bottom: none; }
+    .file-item .file-info { flex: 1; min-width: 0; }
+    .file-item .file-name {
+      font-size: 14px; color: #333; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    .file-item .file-meta {
+      font-size: 12px; color: #999; margin-top: 2px; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    .file-item .file-action {
+      background: none; border: none; font-size: 13px; cursor: pointer;
+      padding: 4px 6px; border-radius: 4px; flex-shrink: 0; text-decoration: none;
+    }
+    .file-item .file-download { color: #07c160; }
+    .file-item .file-delete { color: #e74c3c; }
+    .files-empty { text-align: center; color: #999; font-size: 13px; padding: 24px 0; }
     #msg-area {
       flex: 1; overflow-y: auto; padding: 8px 12px; display: flex;
       flex-direction: column; gap: 6px; -webkit-overflow-scrolling: touch;
@@ -164,6 +225,7 @@
       <button id="rename-btn">✏️</button>
       <button id="clear-btn" title="清空聊天记录">🗑️</button>
     </div>
+    <button id="files-btn" title="群文件">📁</button>
   </div>
   <div id="connection-status">正在连接...</div>
   <div id="msg-area"></div>
@@ -192,6 +254,24 @@
       <h2>在线人员 <span id="online-list-count"></span></h2>
       <div id="online-list-content"></div>
       <button id="online-list-close">关闭</button>
+    </div>
+  </div>
+
+  <div id="files-overlay">
+    <div id="files-box">
+      <div id="files-head">
+        <div>
+          <h2>群文件 <span id="files-count"></span></h2>
+          <div id="files-usage"></div>
+        </div>
+        <button id="files-close">✕</button>
+      </div>
+      <div id="files-toolbar">
+        <input type="file" id="file-input" hidden>
+        <button id="file-upload-btn">上传文件</button>
+        <span id="file-upload-status"></span>
+      </div>
+      <div id="files-list"></div>
     </div>
   </div>
 
@@ -234,6 +314,19 @@
     const connStatus = document.getElementById('connection-status')
     const myNameEl = document.getElementById('my-name')
     const onlineCountEl = document.getElementById('online-count')
+    const filesBtn = document.getElementById('files-btn')
+    const filesOverlay = document.getElementById('files-overlay')
+    const filesListEl = document.getElementById('files-list')
+    const filesCountEl = document.getElementById('files-count')
+    const fileInput = document.getElementById('file-input')
+    const uploadBtn = document.getElementById('file-upload-btn')
+    const uploadStatus = document.getElementById('file-upload-status')
+    const filesUsageEl = document.getElementById('files-usage')
+
+    let groupFiles = []
+    let filesTotalSize = 0
+    let filesMaxTotalSize = 0
+    let uploading = false
 
     const bc = new BroadcastChannel('qunchat_sync')
 
@@ -275,6 +368,162 @@
 
     function showNickname() {
       myNameEl.textContent = nickname
+    }
+
+    function setJoined(joined) {
+      filesBtn.style.display = joined ? 'block' : 'none'
+      if (!joined) closeFiles()
+    }
+
+    function openFiles() {
+      if (!nickname) return
+      filesOverlay.style.display = 'flex'
+      uploadStatus.textContent = ''
+      loadFiles()
+    }
+
+    function closeFiles() {
+      filesOverlay.style.display = 'none'
+    }
+
+    function formatSize(bytes) {
+      if (bytes < 1024) return bytes + ' B'
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+      return (bytes / 1024 / 1024).toFixed(1) + ' MB'
+    }
+
+    function formatFileTime(time) {
+      return new Date(time).toLocaleString('zh-CN', {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+      })
+    }
+
+    async function loadFiles() {
+      try {
+        const res = await fetch('/api/files')
+        if (!res.ok) throw new Error('load failed')
+        const data = await res.json()
+        groupFiles = data.files || []
+        filesTotalSize = data.totalSize || 0
+        filesMaxTotalSize = data.maxTotalSize || 0
+        renderFiles()
+      } catch (_) {
+        uploadStatus.textContent = '文件列表加载失败'
+      }
+    }
+
+    function isStorageFull() {
+      return filesMaxTotalSize > 0 && filesTotalSize >= filesMaxTotalSize
+    }
+
+    function renderUsage() {
+      if (!filesMaxTotalSize) {
+        filesUsageEl.textContent = ''
+        filesUsageEl.className = ''
+        return
+      }
+      const full = isStorageFull()
+      filesUsageEl.textContent = '已用 ' + formatSize(filesTotalSize) + ' / ' + formatSize(filesMaxTotalSize) + (full ? '（空间已满）' : '')
+      filesUsageEl.className = full ? 'full' : ''
+      uploadBtn.disabled = uploading || full
+    }
+
+    function renderFiles() {
+      filesCountEl.textContent = '(' + groupFiles.length + ')'
+      renderUsage()
+      filesListEl.innerHTML = ''
+      if (!groupFiles.length) {
+        const empty = document.createElement('div')
+        empty.className = 'files-empty'
+        empty.textContent = '暂无群文件，点击上方按钮上传'
+        filesListEl.appendChild(empty)
+        return
+      }
+      for (const f of groupFiles) {
+        const item = document.createElement('div')
+        item.className = 'file-item'
+
+        const info = document.createElement('div')
+        info.className = 'file-info'
+        const nameEl = document.createElement('div')
+        nameEl.className = 'file-name'
+        nameEl.textContent = f.name
+        nameEl.title = f.name
+        const metaEl = document.createElement('div')
+        metaEl.className = 'file-meta'
+        metaEl.textContent = formatSize(f.size) + ' · ' + (f.uploader || '匿名') + ' · ' + formatFileTime(f.time)
+        info.appendChild(nameEl)
+        info.appendChild(metaEl)
+
+        const dl = document.createElement('a')
+        dl.className = 'file-action file-download'
+        dl.href = '/api/files/' + encodeURIComponent(f.id)
+        dl.setAttribute('download', f.name)
+        dl.textContent = '下载'
+
+        const del = document.createElement('button')
+        del.className = 'file-action file-delete'
+        del.textContent = '删除'
+        del.onclick = function () { deleteFile(f) }
+
+        item.appendChild(info)
+        item.appendChild(dl)
+        item.appendChild(del)
+        filesListEl.appendChild(item)
+      }
+    }
+
+    function setUploading(state, text) {
+      uploading = state
+      uploadBtn.disabled = state || isStorageFull()
+      uploadStatus.textContent = text || ''
+    }
+
+    function uploadFile(file) {
+      if (!file || uploading) return
+      if (isStorageFull()) {
+        setUploading(false, '群文件空间已满，请先删除文件')
+        return
+      }
+      if (filesMaxTotalSize > 0 && filesTotalSize + file.size > filesMaxTotalSize) {
+        setUploading(false, '剩余空间不足，无法上传 ' + formatSize(file.size))
+        return
+      }
+      const params = new URLSearchParams({ name: file.name, uploader: nickname, senderId: clientId })
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/api/files?' + params.toString())
+      setUploading(true, '上传中 0%')
+      xhr.upload.onprogress = function (e) {
+        if (e.lengthComputable) {
+          setUploading(true, '上传中 ' + Math.round(e.loaded / e.total * 100) + '%')
+        }
+      }
+      xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          setUploading(false, '')
+          loadFiles()
+          return
+        }
+        let err = '上传失败'
+        try { err = JSON.parse(xhr.responseText).error || err } catch (_) {}
+        setUploading(false, err)
+      }
+      xhr.onerror = function () {
+        setUploading(false, '上传失败，请检查网络')
+      }
+      xhr.send(file)
+    }
+
+    async function deleteFile(f) {
+      if (!confirm('确定删除群文件「' + f.name + '」？')) return
+      try {
+        const res = await fetch('/api/files/' + encodeURIComponent(f.id), { method: 'DELETE' })
+        if (!res.ok) throw new Error('delete failed')
+        uploadStatus.textContent = ''
+        loadFiles()
+      } catch (_) {
+        uploadStatus.textContent = '删除失败'
+      }
     }
 
     function openRename() {
@@ -415,6 +664,10 @@
             showOnlineList()
             return
           }
+          if (msg.type === 'files_changed') {
+            if (filesOverlay.style.display === 'flex') loadFiles()
+            return
+          }
           if (msg.online !== undefined) {
             onlineCountEl.textContent = msg.online > 0 ? ' (' + msg.online + ')' : ''
           }
@@ -454,6 +707,7 @@
       document.getElementById('login-overlay').style.display = 'none'
       msgInput.disabled = false
       sendBtn.disabled = false
+      setJoined(true)
       msgInput.focus()
       connect()
     }
@@ -471,6 +725,7 @@
           document.getElementById('login-overlay').style.display = 'none'
           msgInput.disabled = false
           sendBtn.disabled = false
+          setJoined(true)
           connect()
         } else {
           nickname = msg.name
@@ -487,6 +742,7 @@
       document.getElementById('login-overlay').style.display = 'none'
       msgInput.disabled = false
       sendBtn.disabled = false
+      setJoined(true)
       connect()
     }
 
@@ -531,6 +787,17 @@
     }
     document.getElementById('online-list-overlay').onclick = function (e) {
       if (e.target === this) this.style.display = 'none'
+    }
+    filesBtn.onclick = openFiles
+    document.getElementById('files-close').onclick = closeFiles
+    filesOverlay.onclick = function (e) {
+      if (e.target === this) closeFiles()
+    }
+    uploadBtn.onclick = function () { fileInput.click() }
+    fileInput.onchange = function () {
+      const f = this.files && this.files[0]
+      this.value = ''
+      if (f) uploadFile(f)
     }
     document.getElementById('quote-close').onclick = clearReply
   </script>
